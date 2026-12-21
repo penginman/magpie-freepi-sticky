@@ -48,6 +48,17 @@ Set as JSON under Plugins → Installed → freepi options (or `magpie plugin op
 | `adCount` | `true` | Show an aside window with this run's reported impression count (never used by routing) |
 | `stripBanner` | `true` | Drop the upstream's "Using free-pi from another tool?" promo (wrapped in U+2063/U+2060) from completions; the official CLI shows it in its ad banner, a relay would otherwise leak it into the answer. Presentation-only: assistant history sent back upstream is re-wrapped with the exact original markers, so the conversation stays byte-faithful to what the gateway issued |
 
+## Sticky account session
+
+free-pi identifies a session by the pair **(account sub, `x-session-id`)**. Earlier versions of this plugin derived one `x-session-id` per installation and sent it for every account, so once two accounts existed the upstream saw the same session id under two accounts and rejected the request with *"This conversation belongs to another Freepi account. Sharing or rotating accounts isn't allowed; use one account per person."*
+
+The fix has two parts (same approach as [freepi-bridge](https://github.com/ftuizi/freepi-bridge)):
+
+1. **Per-account `x-session-id`**: `sessionIDForAccount(accountId, host)` derives a stable id from `sha256("magpie-freepi-sticky|<hostname>|<accountId>")` (first 16 bytes, rendered as a UUID v4 shape) — the same for an account across restarts, different for every account, and using this plugin's own prefix so it never collides with the bridge's id. `accountId` comes from `/me` at login and is stored by magpie in the auth record. While the account id is still unknown (the `/me` call inside the OAuth callback) or for a legacy key-based account, the id is derived from the token instead; the per-install id in `~/.magpie-freepi/session-id` is kept only for the anonymous device-flow stage.
+2. **Sticky conversation → account**: the plugin cannot choose which account magpie routes a request to — it only receives the auth magpie hands it. Real stickiness is a routing concern: use a magpie route group with `stays=session` (the `cap` group is already `order/stays session`) so one conversation always stays on one account. What the plugin does do is make a mismatch observable: it keeps a 30-minute (max 4096 entries) `conversation key → account` table (key from an inbound `x-session-id` header, otherwise the hash of the first 3 messages' role + content). If the same conversation is served by a different account, it logs a warning and adds `x-freepi-sticky-warning: 1` to the response (non-blocking, body untouched).
+
+**Boundary**: this exists so one conversation legitimately belongs to one account, matching the upstream's "one account per conversation" expectation. It is not identity spoofing, not a way to evade risk-control/ban detection, and not account rotation — if you are looking to keep rotating accounts to dodge limits, this plugin does not do that.
+
 ## Disclaimer
 
 - **Unofficial**: not affiliated with free-pi; the protocol is reverse-engineered and consent/version/ad endpoints may change and break at any time.
@@ -59,12 +70,13 @@ Set as JSON under Plugins → Installed → freepi options (or `magpie plugin op
 ## Development
 
 ```sh
-node --test test/freepi.test.mjs
+node --test
 ```
 
 ```
 index.mjs            # entry: FreePiPlugin (the only plugin export) + _internal
 lib/upstream.mjs     # upstream contract: constants/version pin/headers/device flow/ad gate
+lib/sticky.mjs       # observable conversation -> account table + conversation key
 lib/catalog.mjs      # static model table + catalog parsing + models.dev limits
 test/                # node:test with mocked fetch, no real network
 ```

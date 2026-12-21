@@ -7,6 +7,7 @@ import {
   BASE,
   authHeaders,
   getOrCreateSessionId,
+  sessionIdForAuth,
   postJson,
   getJson,
   reportImpression,
@@ -16,6 +17,7 @@ import {
 } from "./lib/upstream.mjs"
 import { FALLBACK_MODEL_IDS, MODEL_LIMITS, MODEL_CAPS, parseCatalog } from "./lib/catalog.mjs"
 import { withUpstreamRetries } from "./lib/retry.mjs"
+import { createStickyTable, conversationKey } from "./lib/sticky.mjs"
 import {
   bannerFilteredSse,
   restoreBannerInMessages,
@@ -62,6 +64,15 @@ async function withoutPromo(res) {
     return new Response(JSON.stringify(body), { status: res.status, statusText: res.statusText, headers })
   }
   return res
+}
+
+// Tag a response to make a cross-account sticky mismatch observable without
+// touching status or body. Headers on a fetch Response are immutable, so the
+// header is applied through a fresh Response sharing the same body stream.
+function tagStickyWarning(res) {
+  const headers = new Headers(res.headers)
+  headers.set("x-freepi-sticky-warning", "1")
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
 }
 
 // Catalog entries carry no limits; every model follows the CLI's real config
@@ -144,9 +155,15 @@ function dailyWindow(me) {
 
 export const FreePiPlugin = async (input) => {
   const opts = () => input?.magpie?.options ?? input?.magpie?.option ?? {}
-  // One stable per-install lease (persisted by getOrCreateSessionId) shared by
-  // every header injection point in this plugin instance.
-  const sessionId = getOrCreateSessionId()
+  // x-session-id is derived per account (accountId from /me, stored in magpie's
+  // auth record) — free-pi keys a session by (account, x-session-id), so two
+  // accounts sharing one id reads as account rotation. getOrCreateSessionId()
+  // stays only as the anonymous fallback (device flow, no credential yet).
+  const sessionFor = (auth) => sessionIdForAuth(auth) ?? getOrCreateSessionId()
+  // Observable stickiness: conversation -> account identity seen in this
+  // process. The plugin cannot pick magpie's account (routing owns that,
+  // `stays=session`); a mismatch here is logged and tagged on the response.
+  const sticky = createStickyTable()
   let adCount = 0 // banner impressions reported by this host process
 
   // The upstream forces clients whose x-client-version is below /client-version.min
@@ -205,7 +222,9 @@ export const FreePiPlugin = async (input) => {
                 if (r.type !== "success") return r
                 let accountId
                 try {
-                  const me = await getJson(`${BASE}/me`, authHeaders(r.token, sessionId))
+                  // accountId is not known yet: authHeaders derives a stable
+                  // id from the token instead of the shared per-install one.
+                  const me = await getJson(`${BASE}/me`, authHeaders(r.token))
                   if (me.status === 200) accountId = me.body?.handle ?? me.body?.user_id
                 } catch {}
                 // magpie persists an oauth result only when it carries refresh
@@ -222,13 +241,18 @@ export const FreePiPlugin = async (input) => {
       async loader(getAuth) {
         const auth = await getAuth()
         const token = auth?.type === "oauth" ? auth.access : null
+        const accountId = auth?.accountId ?? null
+        const sessionId = sessionFor(auth)
         // options.direct: bypass magpie's proxy chain (default is to ride it).
         const doFetch = opts().direct ? (url, init) => fetch(url, { ...init, proxy: false }) : fetch
         return {
           baseURL: `${BASE}/v1`,
           async fetch(req, init) {
             const headers = new Headers(init?.headers)
-            for (const [k, v] of Object.entries(authHeaders(token, sessionId))) headers.set(k, v)
+            // Read before authHeaders overwrites it: a host-supplied session id
+            // identifies the conversation across accounts.
+            const inboundSessionId = headers.get("x-session-id")
+            for (const [k, v] of Object.entries(authHeaders(token, sessionId, accountId))) headers.set(k, v)
             // History fidelity: when stripping is on, assistant messages that had
             // their promo removed get it re-wrapped before going back upstream.
             const stripOn = opts().stripBanner !== false
@@ -243,12 +267,32 @@ export const FreePiPlugin = async (input) => {
                 }
               } catch {} // not JSON (shouldn't happen) — send as-is
             }
+            // Observable stickiness: remember which account served this
+            // conversation. A different account on the same conversation is
+            // logged and tagged (x-freepi-sticky-warning: 1) so the cause of an
+            // upstream "belongs to another account" error is visible. Not
+            // blocking — the plugin cannot change magpie's account choice.
+            const identity = accountId ?? (token ? sessionId : null)
+            const convKey = identity ? conversationKey(inboundSessionId, outgoing?.body) : ""
+            let stickyWarning = false
+            if (convKey) {
+              const prev = sticky.get(convKey)
+              if (prev && prev !== identity) {
+                stickyWarning = true
+                console.warn(
+                  `[magpie-freepi] sticky conversation switched accounts (${convKey}: ${prev} -> ${identity}); ` +
+                    "free-pi may reject a conversation served by two accounts. " +
+                    "Route this provider with stays=session so one conversation keeps one account.",
+                )
+              }
+              sticky.put(convKey, identity)
+            }
             const send = () => {
               // Ad gate: the upstream 403s completions (ads_required) unless banner
               // impressions are reported. Fire-and-forget so an ads hiccup never
               // delays or breaks a request; anonymous requests skip it entirely.
               if (token) {
-                reportImpression(token, { fetchImpl: doFetch, sessionId })
+                reportImpression(token, { fetchImpl: doFetch, sessionId, accountId })
                   .then((n) => {
                     adCount += n
                   })
@@ -275,23 +319,31 @@ export const FreePiPlugin = async (input) => {
                     code: "upgrade_required",
                   },
                 }),
-                { status: 503, headers: { "content-type": "application/json" } },
+                {
+                  status: 503,
+                  headers: {
+                    "content-type": "application/json",
+                    ...(stickyWarning ? { "x-freepi-sticky-warning": "1" } : {}),
+                  },
+                },
               )
             }
             // Keep the answer clean: free-pi marks its own promo for the CLI's
             // banner slot; this relay has no banner slot, so drop it.
-            return stripOn ? withoutPromo(res) : res
+            const out = stripOn ? await withoutPromo(res) : res
+            return stickyWarning ? tagStickyWarning(out) : out
           },
         }
       },
 
       async usage(getAuth) {
         const auth = await getAuth()
+        const sessionId = sessionFor(auth)
         const windows = []
         if (opts().adCount !== false && adCount > 0)
           windows.push({ name: "广告展示", display: `本次运行已上报 ${adCount} 条`, aside: true })
         try {
-          const me = await getJson(`${BASE}/me`, authHeaders(auth?.access, sessionId))
+          const me = await getJson(`${BASE}/me`, authHeaders(auth?.access, sessionId, auth?.accountId))
           if (me.status === 200) {
             const b = me.body ?? {}
             const w = dailyWindow(b)
@@ -310,9 +362,10 @@ export const FreePiPlugin = async (input) => {
       id: PROVIDER,
       async models(provider, { auth } = {}) {
         const token = auth?.type === "oauth" ? auth.access : null
+        const sessionId = sessionFor(auth)
         let r
         try {
-          r = await getJson(`${BASE}/client-version`, authHeaders(token, sessionId))
+          r = await getJson(`${BASE}/client-version`, authHeaders(token, sessionId, auth?.accountId))
         } catch {
           return provider.models
         }

@@ -48,6 +48,17 @@ magpie provider test freepi
 | `adCount` | `true` | 在账号卡片以 aside 窗口显示本次运行已上报的广告曝光数（不参与路由） |
 | `stripBanner` | `true` | 剥掉上游塞进补全内容的「Using free-pi from another tool?」推广段（以 U+2063/U+2060 不可见字符包裹）；官方 CLI 会把它渲染成广告条，中继不剥就会混进回答。**只剥展示层**：回传上游的 assistant 历史会以原始标记把该段原样包回去，会话内容对上游保持逐字节忠实 |
 
+## 固定账号会话（Sticky account session）
+
+free-pi 用 **(account sub, `x-session-id`)** 这一对作为会话身份。旧版插件整个安装只算一个 `x-session-id`、所有账号共用，一旦配置了多个账号，上游就会看到同一个 session id 出现在两个账号下，报 *“This conversation belongs to another Freepi account. Sharing or rotating accounts isn't allowed; use one account per person.”*。
+
+修复分两部分（思路同 [freepi-bridge](https://github.com/ftuizi/freepi-bridge)）：
+
+1. **按账号派生 `x-session-id`**：`sessionIDForAccount(accountId, host)` 用 `sha256("magpie-freepi-sticky|<hostname>|<accountId>")` 取前 16 字节拼成 UUID v4 形状——同一账号重启后仍一致、不同账号必然不同；用自己的前缀，不会和 bridge 对同一账号算出的 id 撞车。`accountId` 在登录时从 `/me` 取到并由 magpie 存进凭据记录。账号 id 尚未知时（OAuth 回调里的 `/me` 调用）或旧式 key 账号，则从 token 派生稳定 id；`~/.magpie-freepi/session-id` 的每安装 id 只保留给匿名 device-flow 阶段。
+2. **会话固定到账号（sticky conversation → account）**：插件**不能决定 magpie 用哪个账号**——它只拿到 magpie 给它的那份 auth。真正的 sticky 是路由层的职责：在 magpie 里给该供应商配一个带 `stays=session` 的路由组（`cap` 组已经是 `order/stays session`），一个会话就始终落在一个账号上。插件负责把它**变得可观测**：维护一张 30 分钟过期（上限 4096 条）的 `会话 key → 账号` 表（key 优先取入站 `x-session-id` 请求头，否则取前 3 条消息 role+content 的 sha256）。同一个会话被轮到另一个账号时，写一条 warn 日志，并在响应头加 `x-freepi-sticky-warning: 1`（不阻断请求、不改响应体）。
+
+**边界**：目的是让一个会话固定用一个账号，符合上游“one account per conversation”的预期；不做伪造身份、不用于绕过风控/封号检测、也不做账号池轮换规避——如果你的诉求是“绕开检测继续轮换账号”，本插件不提供这种能力。
+
 ## 免责声明
 
 - **非官方**：本插件与 free-pi 无关；协议逆向自 free-pi-cli，`consent`、版本门槛、广告接口随时可能变更导致失效。
@@ -59,12 +70,13 @@ magpie provider test freepi
 ## 开发
 
 ```sh
-node --test test/freepi.test.mjs
+node --test
 ```
 
 ```
 index.mjs            # 入口：FreePiPlugin（唯一插件导出）+ _internal
 lib/upstream.mjs     # 上游契约：常量/版本自校准/头/device flow/广告门
+lib/sticky.mjs       # 可观测的 会话→账号 表 + 会话 key
 lib/catalog.mjs      # 静态模型表 + 目录解析 + models.dev limits
 test/                # node:test，mock fetch，不打真网
 ```
