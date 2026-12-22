@@ -13,8 +13,10 @@ import {
   reportImpression,
   startDeviceFlow,
   pollForToken,
+  getClientVersion,
   calibrateClientVersion,
 } from "./lib/upstream.mjs"
+import { beginBrowserLogin } from "./lib/browser-login.mjs"
 import { FALLBACK_MODEL_IDS, MODEL_LIMITS, MODEL_CAPS, parseCatalog } from "./lib/catalog.mjs"
 import { withUpstreamRetries } from "./lib/retry.mjs"
 import { createStickyTable, conversationKey } from "./lib/sticky.mjs"
@@ -226,12 +228,14 @@ export const FreePiPlugin = async (input) => {
   // to update. Re-check on startup and every 12h so the pinned version never goes
   // stale; authHeaders read the module-level pin on every request, so a bump takes
   // effect immediately. Anonymous call, failures swallowed, timer never holds the host.
-  const watchVersion = async () => {
+  const refreshVersion = async () => {
     try {
       const r = await getJson(`${BASE}/client-version`)
       if (r.status === 200 && r.body) calibrateClientVersion(r.body)
     } catch {}
+    return getClientVersion()
   }
+  const watchVersion = () => refreshVersion()
   watchVersion()
   const versionTimer = setInterval(watchVersion, 12 * 3600 * 1000)
   versionTimer.unref?.()
@@ -289,6 +293,27 @@ export const FreePiPlugin = async (input) => {
                 // it fills both slots and expires: 0 disables renewal attempts.
                 return { type: "success", refresh: r.token, access: r.token, expires: 0, accountId }
               },
+            }
+          },
+        },
+        {
+          // Browser "Connect" flow (same endpoints as the official CLI, ported
+          // from lizimu0/magpie-freepi, MIT). The user logs in to FreePI in
+          // the browser (GitHub/Google/email) and clicks Connect; the plugin
+          // polls the connect session and stores the same JWT the GitHub
+          // device flow yields, so both methods share one credential shape,
+          // one accountId, and one per-account x-session-id derivation.
+          type: "oauth",
+          label: "浏览器登录",
+          async authorize() {
+            try {
+              return await beginBrowserLogin({
+                fetchImpl: fetch,
+                clientVersion: getClientVersion(),
+                refreshVersion,
+              })
+            } catch (e) {
+              return { type: "failed", error: `无法连接 free-pi：${e.message}` }
             }
           },
         },

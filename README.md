@@ -9,7 +9,7 @@ Unofficial; the protocol was reverse-engineered from free-pi-cli (same shape as 
 ## Features
 
 - **Direct upstream**: credentials live in magpie's `plugin-auth.json` (mode 600); requests ride magpie's proxy chain for this provider (switchable to direct via options).
-- **GitHub device-code sign-in**: click login in the app, enter the code in your browser — no API key.
+- **Two sign-in methods**: GitHub device-code sign-in (click login in the app, enter the code in your browser) or **browser login** — the app opens FreePI's Connect page, you sign in with GitHub/Google/email and click Connect (flow ported from [lizimu0/magpie-freepi](https://github.com/lizimu0/magpie-freepi), MIT). Both store the same credential and work side by side.
 - **Live model catalog** (26 available models at the moment) with free/usage-rate badges from the upstream, falling back to a built-in static list when unreachable.
 - **Capability flags**: reasoning and image-input support are marked per model (curated from upstream specs and verified live), and effort-capable models expose a low/medium/high reasoning-strength picker.
 - **Real daily quota**: the account card shows free-pi's daily credits and its UTC-midnight reset, so routing can weigh the account.
@@ -25,6 +25,17 @@ magpie provider test freepi
 ```
 
 In the app: Plugins → Add → enter the package name / repo / path → sign in on the freepi row.
+
+## Sign-in
+
+Two login methods are offered for the `freepi` provider:
+
+| Method | How to trigger | What you do |
+|---|---|---|
+| **GitHub 设备码登录** (GitHub device flow) | `magpie plugin login freepi`, or the login button on the freepi row, choose this method | Browser opens GitHub's device page with the code prefilled; authorize there |
+| **浏览器登录** (browser login) | same login entry point, choose 浏览器登录 | Magpie opens FreePI's `https://freepi.ai/connect?...` page (check the confirm code shown in the instructions); sign in with GitHub, Google or email and click **Connect**. The plugin polls the connect session until it completes or expires (~30 min) — no copy/paste, no local callback port, no extra dependency |
+
+Both methods end with the same FreePI JWT, the same `accountId` (handle from `/me`), and the same per-account `x-session-id` derivation, so routing/sticky behaviour is identical either way. The credential is persisted only by magpie in its own `plugin-auth.json` (mode 600); this plugin never writes it elsewhere and never logs it. Logging in again with either method replaces the stored credential for the provider.
 
 ## Models
 
@@ -80,6 +91,7 @@ node --test
 ```
 index.mjs            # entry: FreePiPlugin (the only plugin export) + _internal
 lib/upstream.mjs     # upstream contract: constants/version pin/headers/device flow/ad gate
+lib/browser-login.mjs # FreePI browser "Connect" login (ported from lizimu0/magpie-freepi, MIT)
 lib/sticky.mjs       # observable conversation -> account table + conversation key
 lib/catalog.mjs      # static model table + catalog parsing + models.dev limits
 test/                # node:test with mocked fetch, no real network

@@ -9,7 +9,7 @@
 ## 特性
 
 - **直连上游**：登录凭据保存在 magpie 的 `plugin-auth.json`（权限 600），请求自动走 magpie 为该供应商设置的代理（可在选项中切直连）。
-- **GitHub 设备码登录**：应用内点击登录 → 浏览器输入代码即可，无需 API key。
+- **两种登录方式**：GitHub 设备码登录（应用内点登录 → 浏览器输入代码），以及**浏览器登录**——打开 FreePI 的 Connect 页面，用 GitHub / Google / 邮箱登录后点 Connect（流程移植自 [lizimu0/magpie-freepi](https://github.com/lizimu0/magpie-freepi)，MIT）。两者写入同一份凭据形态，可共存。
 - **动态模型目录**：实时拉取上游目录（当前 26 个可用模型），自动标注免费模型与倍率；上游不可达时回退内置静态表。
 - **能力标注**：按模型标注推理与图片输入支持（来自上游规格、实测校对）；支持推理控制的模型提供 低/中/高 推理强度选择。
 - **真实每日额度**：额度页显示 free-pi 的每日 credits 额度与 UTC 零点重置时间，路由可据此权衡账号。
@@ -25,6 +25,17 @@ magpie provider test freepi
 ```
 
 应用内：插件 → 添加插件 → 填入包名/仓库/路径 → 在 freepi 行登录。
+
+## 登录方式
+
+`freepi` 供应商提供两种登录方式，在同一个登录入口里选择：
+
+| 方式 | 怎么触发 | 用户要做什么 |
+|---|---|---|
+| **GitHub 设备码登录** | `magpie plugin login freepi`，或 freepi 行的登录按钮，选这个方式 | 浏览器打开 GitHub 设备授权页（代码已预填），授权即可 |
+| **浏览器登录** | 同一个登录入口，选「浏览器登录」 | Magpie 打开 FreePI 的 `https://freepi.ai/connect?...` 页面（核对提示里的确认代码），用 GitHub、Google 或邮箱登录并点 **Connect**。插件轮询 connect 会话直到完成或过期（约 30 分钟）；不用复制粘贴，不需要本地回调端口，也不引入额外依赖 |
+
+两种方式最终拿到的是同一个 FreePI JWT、同一个 `accountId`（`/me` 的 handle），并按同样的规则派生每账号 `x-session-id`，所以路由/sticky 行为完全一致。凭据只由 magpie 保存在它自己的 `plugin-auth.json`（权限 600）里，本插件不另存、也不打印明文；用任一方式重新登录会替换该供应商已存的凭据。
 
 ## 模型
 
