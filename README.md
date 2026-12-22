@@ -72,7 +72,9 @@ The fix has two parts (same approach as [freepi-bridge](https://github.com/ftuiz
 
 ### Account-mismatch answers become errors
 
-When free-pi answers HTTP 200 with the plain-text body *"This conversation belongs to another Freepi account…"*, the host would normally treat it as a model answer and stop the run. The plugin rewrites exactly that answer into **HTTP 409** with `{"error":{"code":"conversation_account_mismatch"}}` plus the `x-freepi-account-mismatch: 1` header, so magpie/Hermes can fail over or retry instead of ending the turn. Every other 200 response passes through untouched.
+When free-pi answers HTTP 200 with the plain-text body *"This conversation belongs to another Freepi account…"*, the host would normally treat it as a model answer and stop the run. The plugin rewrites exactly that answer into **HTTP 500** with `{"error":{"code":"conversation_account_mismatch"}}` plus the `x-freepi-account-mismatch: 1` header, so magpie/Hermes can fail over or retry instead of ending the turn. Every other 200 response passes through untouched.
+
+**Why 500 and not 409**: magpie's `retryable()` set is `401,402,403,404,408,429,451` and `>=500`; **409 is not in it**. A 409 is therefore handed straight back to the client — magpie neither tries the provider's next account nor the group's next route member, and the run stops there. A 5xx lands in the normal failover path, so the request moves on to another account or channel. The cost is that the answering account gets a short cooldown (a 500 is classified as a generic failure), which is acceptable: the conversation is bound to that account anyway, so it cannot serve this conversation. Use the `x-freepi-account-mismatch: 1` header (or the `conversation_account_mismatch` error code) to tell this case apart from a real upstream 5xx.
 
 ## Disclaimer
 

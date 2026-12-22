@@ -40,8 +40,14 @@ const PROVIDER = "freepi"
 // conversation, so what we return upstream stays byte-faithful to it.
 // Upstream signals "this conversation is bound to a different free-pi account"
 // with HTTP 200 + a plain-text completion. Hermes treats that as a model answer
-// and stops the run, so turn it into a 409 the host can fail over on. The body is
-// kept in the OpenAI error shape and the raw text is preserved for diagnosis.
+// and stops the run, so turn it into an error the host can fail over on. The
+// body is kept in the OpenAI error shape and the raw text is preserved for
+// diagnosis.
+//
+// 500, not 409: magpie's retryable() set is 401/402/403/404/408/429/451 and
+// >=500 — 409 is not in it, so a 409 is handed straight back to the client
+// without trying another account or route member. A 5xx enters the normal
+// failover path (at the cost of a short cooldown on the account that answered).
 const ACCOUNT_BOUND_RE =
   /This conversation belongs to another Freepi account|belongs to a different Freepi account/i
 
@@ -55,7 +61,7 @@ function accountBoundResponse(body) {
       },
     }),
     {
-      status: 409,
+      status: 500,
       headers: {
         "content-type": "application/json",
         "x-freepi-account-mismatch": "1",

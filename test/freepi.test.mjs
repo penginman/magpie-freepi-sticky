@@ -775,7 +775,7 @@ test("loader.fetch: stripBanner=false sends history verbatim (no re-wrapping)", 
   })
 })
 
-test("loader.fetch: a 200 'conversation belongs to another account' answer becomes a 409", async () => {
+test("loader.fetch: a 200 'conversation belongs to another account' answer becomes a 500", async () => {
   const upstreamText =
     "This conversation belongs to another Freepi account. Sharing or rotating accounts isn't allowed; use one account per person."
   await withFetch(
@@ -796,7 +796,7 @@ test("loader.fetch: a 200 'conversation belongs to another account' answer becom
       const hooks = await FreePiPlugin({})
       const { fetch: wrapped } = await hooks.auth.loader(async () => ({ type: "oauth", access: "jwt" }))
       const res = await wrapped(`${BASE}/v1/chat/completions`, { method: "POST", body: "{}" })
-      assert.equal(res.status, 409)
+      assert.equal(res.status, 500)
       assert.equal(res.headers.get("x-freepi-account-mismatch"), "1")
       const body = await res.json()
       assert.equal(body.error.code, "conversation_account_mismatch")

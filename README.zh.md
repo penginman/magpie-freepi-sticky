@@ -72,7 +72,9 @@ free-pi 用 **(account sub, `x-session-id`)** 这一对作为会话身份。旧�
 
 ### 串号回答转成错误
 
-free-pi 在「对话属于另一个账号」时会返回 **HTTP 200 + 纯文本**（*This conversation belongs to another Freepi account…*）。宿主会把它当模型回答，直接结束本轮。插件只把这一个回答改写成 **HTTP 409**，body 为 `{"error":{"code":"conversation_account_mismatch"}}`，并带 `x-freepi-account-mismatch: 1` 响应头，让 magpie/Hermes 能换号重试或 failover，而不是停住。其他 200 响应原样通过。
+free-pi 在「对话属于另一个账号」时会返回 **HTTP 200 + 纯文本**（*This conversation belongs to another Freepi account…*）。宿主会把它当模型回答，直接结束本轮。插件只把这一个回答改写成 **HTTP 500**，body 为 `{"error":{"code":"conversation_account_mismatch"}}`，并带 `x-freepi-account-mismatch: 1` 响应头，让 magpie/Hermes 能换号重试或 failover，而不是停住。其他 200 响应原样通过。
+
+**为什么用 500 而不是 409**：magpie 的 `retryable()` 集合是 `401,402,403,404,408,429,451` 和 `>=500`，**409 不在其中**。所以 409 会被原样交回客户端——magpie 既不会试该 provider 的下一个账号，也不会换组内下一个渠道，这一轮就停在那里。5xx 则进入正常的 failover 路径，请求会换账号或换渠道继续。代价是应答的那个账号会被短暂冷却（500 被归为普通失败）；这可以接受：这段会话本来就绑在那个账号上，它没法服务这段会话。可以用 `x-freepi-account-mismatch: 1` 响应头（或 `conversation_account_mismatch` 错误码）把它和真正的上游 5xx 区分开。
 
 ## 免责声明
 
