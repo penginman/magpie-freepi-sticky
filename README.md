@@ -59,6 +59,10 @@ The fix has two parts (same approach as [freepi-bridge](https://github.com/ftuiz
 
 **Boundary**: this exists so one conversation legitimately belongs to one account, matching the upstream's "one account per conversation" expectation. It is not identity spoofing, not a way to evade risk-control/ban detection, and not account rotation — if you are looking to keep rotating accounts to dodge limits, this plugin does not do that.
 
+### Account-mismatch answers become errors
+
+When free-pi answers HTTP 200 with the plain-text body *"This conversation belongs to another Freepi account…"*, the host would normally treat it as a model answer and stop the run. The plugin rewrites exactly that answer into **HTTP 409** with `{"error":{"code":"conversation_account_mismatch"}}` plus the `x-freepi-account-mismatch: 1` header, so magpie/Hermes can fail over or retry instead of ending the turn. Every other 200 response passes through untouched.
+
 ## Disclaimer
 
 - **Unofficial**: not affiliated with free-pi; the protocol is reverse-engineered and consent/version/ad endpoints may change and break at any time.

@@ -774,3 +774,58 @@ test("loader.fetch: stripBanner=false sends history verbatim (no re-wrapping)", 
     assert.equal(received.messages[0].content, "raw answer")
   })
 })
+
+test("loader.fetch: a 200 'conversation belongs to another account' answer becomes a 409", async () => {
+  const upstreamText =
+    "This conversation belongs to another Freepi account. Sharing or rotating accounts isn't allowed; use one account per person."
+  await withFetch(
+    [
+      ["/ads/next", () => json({ ad_id: "a1", click_token: "ct" })],
+      ["/ads/impression", () => json({ ok: true })],
+      [
+        "/v1/chat/completions",
+        () =>
+          json({
+            id: "chatcmpl-freepi-test",
+            choices: [{ index: 0, message: { role: "assistant", content: upstreamText }, finish_reason: "stop" }],
+            usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+          }),
+      ],
+    ],
+    async () => {
+      const hooks = await FreePiPlugin({})
+      const { fetch: wrapped } = await hooks.auth.loader(async () => ({ type: "oauth", access: "jwt" }))
+      const res = await wrapped(`${BASE}/v1/chat/completions`, { method: "POST", body: "{}" })
+      assert.equal(res.status, 409)
+      assert.equal(res.headers.get("x-freepi-account-mismatch"), "1")
+      const body = await res.json()
+      assert.equal(body.error.code, "conversation_account_mismatch")
+      assert.match(body.error.message, /belongs to another Freepi account/)
+    },
+  )
+})
+
+test("loader.fetch: a normal 200 answer is left untouched", async () => {
+  await withFetch(
+    [
+      ["/ads/next", () => json({ ad_id: "a1", click_token: "ct" })],
+      ["/ads/impression", () => json({ ok: true })],
+      [
+        "/v1/chat/completions",
+        () =>
+          json({
+            id: "chatcmpl-freepi-ok",
+            choices: [{ index: 0, message: { role: "assistant", content: "hello" }, finish_reason: "stop" }],
+          }),
+      ],
+    ],
+    async () => {
+      const hooks = await FreePiPlugin({})
+      const { fetch: wrapped } = await hooks.auth.loader(async () => ({ type: "oauth", access: "jwt" }))
+      const res = await wrapped(`${BASE}/v1/chat/completions`, { method: "POST", body: "{}" })
+      assert.equal(res.status, 200)
+      const body = await res.json()
+      assert.equal(body.choices[0].message.content, "hello")
+    },
+  )
+})

@@ -59,6 +59,10 @@ free-pi 用 **(account sub, `x-session-id`)** 这一对作为会话身份。旧�
 
 **边界**：目的是让一个会话固定用一个账号，符合上游“one account per conversation”的预期；不做伪造身份、不用于绕过风控/封号检测、也不做账号池轮换规避——如果你的诉求是“绕开检测继续轮换账号”，本插件不提供这种能力。
 
+### 串号回答转成错误
+
+free-pi 在「对话属于另一个账号」时会返回 **HTTP 200 + 纯文本**（*This conversation belongs to another Freepi account…*）。宿主会把它当模型回答，直接结束本轮。插件只把这一个回答改写成 **HTTP 409**，body 为 `{"error":{"code":"conversation_account_mismatch"}}`，并带 `x-freepi-account-mismatch: 1` 响应头，让 magpie/Hermes 能换号重试或 failover，而不是停住。其他 200 响应原样通过。
+
 ## 免责声明
 
 - **非官方**：本插件与 free-pi 无关；协议逆向自 free-pi-cli，`consent`、版本门槛、广告接口随时可能变更导致失效。

@@ -36,6 +36,62 @@ const PROVIDER = "freepi"
 // the promo back, re-wrapped in the same markers (restoreBannerInMessages) —
 // the gateway issued that content and expects it to persist in the
 // conversation, so what we return upstream stays byte-faithful to it.
+// Upstream signals "this conversation is bound to a different free-pi account"
+// with HTTP 200 + a plain-text completion. Hermes treats that as a model answer
+// and stops the run, so turn it into a 409 the host can fail over on. The body is
+// kept in the OpenAI error shape and the raw text is preserved for diagnosis.
+const ACCOUNT_BOUND_RE =
+  /This conversation belongs to another Freepi account|belongs to a different Freepi account/i
+
+function accountBoundResponse(body) {
+  return new Response(
+    JSON.stringify({
+      error: {
+        message: body,
+        type: "free_pi_error",
+        code: "conversation_account_mismatch",
+      },
+    }),
+    {
+      status: 409,
+      headers: {
+        "content-type": "application/json",
+        "x-freepi-account-mismatch": "1",
+      },
+    },
+  )
+}
+
+async function rejectAccountBound(res) {
+  if (res.status !== 200) return res
+  const type = (res.headers.get("content-type") || "").toLowerCase()
+  if (type.includes("application/json")) {
+    const text = await res.text()
+    let body
+    try {
+      body = JSON.parse(text)
+    } catch {
+      return new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers })
+    }
+    const content = body?.choices?.[0]?.message?.content
+    const flat = typeof content === "string" ? content : text
+    return ACCOUNT_BOUND_RE.test(flat) ? accountBoundResponse(flat) : new Response(JSON.stringify(body), {
+      status: res.status,
+      statusText: res.statusText,
+      headers: res.headers,
+    })
+  }
+  if (type.includes("text/event-stream") && res.body) {
+    // Buffered only on the rare path where the upstream streams the rejection.
+    const text = await res.text()
+    if (!ACCOUNT_BOUND_RE.test(text)) {
+      return new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers })
+    }
+    return accountBoundResponse(text)
+  }
+  return res
+}
+
 async function withoutPromo(res) {
   if (!res.ok) return res
   const type = (res.headers.get("content-type") || "").toLowerCase()
@@ -330,7 +386,7 @@ export const FreePiPlugin = async (input) => {
             }
             // Keep the answer clean: free-pi marks its own promo for the CLI's
             // banner slot; this relay has no banner slot, so drop it.
-            const out = stripOn ? await withoutPromo(res) : res
+            const out = await rejectAccountBound(stripOn ? await withoutPromo(res) : res)
             return stickyWarning ? tagStickyWarning(out) : out
           },
         }
